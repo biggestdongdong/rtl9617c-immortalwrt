@@ -73,6 +73,10 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
+  - name: Apply LuCI patches
+  run: |
+  ./feeds/rtl9617c/apply-luci-patches.sh || echo "WARN: apply-luci-patches.sh failed, continuing without LuCI patches"
+
       - name: Load draft config
         # 两种放法二选一：
         # A) 把底包版 .config 已放进 fork 根目录：直接跑 make defconfig 即可。
@@ -86,6 +90,12 @@ jobs:
       - name: Download sources
         run: make download -j$(nproc) || make download -j1 V=s
 
+    - name: Install Rust musl target
+    run: |
+    export PATH="$HOME/.cargo/bin:$PATH"
+    rustup target add aarch64-unknown-linux-musl
+    rustup target list --installed
+    
       - name: Build firmware
         run: |
           make -j$(nproc) || make -j1 V=s
