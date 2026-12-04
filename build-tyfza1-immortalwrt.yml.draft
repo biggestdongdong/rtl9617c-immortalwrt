@@ -1,0 +1,107 @@
+# 草稿 GitHub Actions 工作流 —— 给 crysister/rtl9617c-immortalwrt 的 fork 用
+# 状态：草稿，未经实跑验证。不要直接推到公开 fork 就指望一次成功。
+# 放置位置（fork 里）：.github/workflows/build-tyfza1-immortalwrt.yml
+# 配套文件：rtl9617c-immortalwrt-tyfza1-2p5g.config（同目录，底包版），
+#   放进 fork 根目录前改名 .config，或由本 workflow 从仓库根目录的
+#   .config 读取（见下面 cp 步骤的注释，二选一）。
+#
+# 来源：同目录 build-tyfza1.yml.draft（lyq1996/rtl9617c-openwrt 版）复制改写，
+# 改动只限：仓库换成 crysister/rtl9617c-immortalwrt 的 fork、.config 文件名换成
+# 上面那份 ImmortalWrt 底包版、产物名注明 ImmortalWrt、文件头补充 FTTR 相关
+# 未验证点；其余步骤不动。
+#
+# 写法参考：常规 OpenWrt/ImmortalWrt Actions 做法（Ubuntu 22.04、装依赖、feeds、
+# make defconfig、make、上传 artifact）。没有照抄 PonWRT 的 workflow，
+# 因为 PonWRT-TYFZA1 现在已查不到 Build workflow。
+#
+# 已知未验证点（跑之前要认）：
+# 1. feeds update 时 packages README 声称“自动拉取全部 Submodule”
+#    （rtl9617c-packages 的 10 个子模块本地 clone 后全是空目录），
+#    这个说法本地没跑过，第一次跑要看日志确认子模块是不是真拉下来了。
+#    尤其 openwrt-fttr 子模块指向 LazuliKao/openwrt-fttr 的 feat/tianyi-tyfza1
+#    分支（不是 main），FTTR 能否编进固件就看这一步拉没拉到 feat 分支。
+# 2. luci-app-fttr 的包名符号以 rtl9617c-packages README 为准，
+#    feeds install 后如报找不到该包，以实际报错为准修正 .config。
+# 3. pon-omcid / fttr 用 Rust 交叉编译：README 说可用 OpenWrt staging_dir
+#    内置 Cargo；本 workflow 没单独装 rustup，靠 ImmortalWrt 自带的 tools/rust。
+#    如果编译报缺 cargo，再加 rustup + aarch64-unknown-linux-musl target 的步骤。
+# 4. WFO 固件 pe-radio.bin 要宿主机 clang + MIPS32 支持：下面装了
+#    clang、lld、llvm（按 packages README 的要求），但未经实测。
+# 5. 编译耗时：完整 ImmortalWrt 首次编译通常 1–3 小时，已设 timeout 360 分钟；
+#    GitHub 免费 runner 磁盘约 14GB 可用，rtl9617c 目标 + Rust 可能会吃紧，
+#    下面有清盘步骤，仍可能不够，跑不起来再加 ccache / 瘦身。
+# 6. 设备符号 CONFIG_TARGET_rtl9617c_generic_DEVICE_tianyi_tyfza1_2p5g
+#    是按 OpenWrt 通用命名规则写在草稿 .config 里的，未经 defconfig 核实。
+# 7. ImmortalWrt 的 feeds.conf.default 里 packages/luci feed 指向 immortalwrt，
+#    与 OpenWrt 版不同，照原样不动；rtl9617c feed 两边都已含。
+
+name: Build TYFZA1 2.5G firmware (ImmortalWrt)
+
+on:
+  workflow_dispatch:
+    inputs:
+      device:
+        description: 'Device profile to build'
+        required: false
+        default: 'tianyi_tyfza1_2p5g'
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 360
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo apt-get clean
+          df -h
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential clang flex bison g++ gawk \
+            gcc-multilib g++-multilib gettext git libncurses-dev libssl-dev \
+            python3 python3-distutils python3-setuptools rsync swig unzip \
+            zlib1g-dev file wget curl lld llvm python3-pip \
+            libelf-dev ecj fastjar java-propose-classpath
+
+      - name: Update feeds
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Load draft config
+        # 两种放法二选一：
+        # A) 把底包版 .config 已放进 fork 根目录：直接跑 make defconfig 即可。
+        # B) 草稿文件随 workflow 一起放在 .github/workflows/ 下：取消下面
+        #    cp 的注释，让它拷到根目录。默认按 A 走。
+        run: |
+          # cp .github/workflows/rtl9617c-immortalwrt-tyfza1-2p5g.config .config
+          test -f .config || (echo "ERROR: no .config at repo root" && exit 1)
+          make defconfig
+
+      - name: Download sources
+        run: make download -j$(nproc) || make download -j1 V=s
+
+      - name: Build firmware
+        run: |
+          make -j$(nproc) || make -j1 V=s
+          ls -lh bin/targets/rtl9617c/generic/
+
+      - name: SHA256
+        run: |
+          cd bin/targets/rtl9617c/generic/
+          sha256sum *sysupgrade.itb > sha256sums.txt
+          cat sha256sums.txt
+
+      - name: Upload firmware artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tyfza1-2p5g-immortalwrt-sysupgrade
+          path: |
+            bin/targets/rtl9617c/generic/*sysupgrade.itb
+            bin/targets/rtl9617c/generic/sha256sums.txt
+          retention-days: 7
