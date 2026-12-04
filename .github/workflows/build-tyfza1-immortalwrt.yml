@@ -1,3 +1,96 @@
+# 草稿 GitHub Actions 工作流 —— 给 crysister/rtl9617c-immortalwrt 的 fork 用
+# 状态：草稿，build #4-fix 版，未经实跑验证。下次 CI 运行即验证。
+# 放置位置（fork 里）：.github/workflows/build-tyfza1-immortalwrt.yml
+#   （覆盖 build #4 的同名 workflow 文件）
+# 配套文件：
+#   - rtl9617c-immortalwrt-tyfza1-2p5g.config（同目录，底包版，build #4 已加
+#     PassWall2/Xray 符号），放进 fork 根目录改名 .config。
+#     —— build #4-fix 不改 .config（.config 里的符号本身没错）。
+#   - patches/100-rtl9617c-system-status-fixed.patch（同目录，修正后的 LuCI
+#     系统状态补丁），放进 fork 的 patches/ 目录（新建）。
+#     —— build #4 已验证能打上（Apply LuCI patches 步骤是绿的），不动。
+#
+# 相对 build #4 的改动（只改两处，其余步骤不动）：
+# 1. "Update feeds" 步骤：删掉 `rm -rf feeds/packages/net/xray-core` 和
+#    `feeds list -s xray-core`，改成先 `./scripts/feeds install -p
+#    passwall_packages xray-core` 再 `./scripts/feeds install -a`，并加
+#    校验（passwall_packages 的软链必须存在且有效、packages 的软链必须
+#    不存在）。原因见同目录 build4-fix-changes.md：rm -rf 删不掉 feed
+#    index 里的记录，install -a 仍会先装 packages 的 xray-core（悬空
+#    软链、exit 0），并把 xray-core 标记为已装，导致 passwall_packages
+#    的版本永远装不上，defconfig 丢掉 CONFIG_PACKAGE_xray-core。
+# 2. "Load draft config" 步骤：加 set -euxo pipefail 与 echo 标记
+#    （defconfig 前/后、四条 grep 逐条 OK 回显、最后 dump xray/passwall
+#    符号），下次日志能直接定位是哪条命令失败。另加注释说明三条
+#    "recursive dependency detected!" 是非致命噪音，不要加
+#    RECURSIVE_DEP_IS_ERROR=1（那会把它变成致命错误）。
+#
+# build #4 失败根因（2026-12-05 03:00 检查 + 本次诊断，详见
+# build4-fix-changes.md）：
+# - 失败点不是 make defconfig，而是它之后第二条 grep：
+#   grep -q '^CONFIG_PACKAGE_xray-core=y$' .config。defconfig 本身
+#   exit 0——Kconfig 的递归依赖检查在不传 --fatalrecursive 时只打印
+#   不致命（conf_parse 不会因此 exit 1；workflow 也没传
+#   RECURSIVE_DEP_IS_ERROR=1）。三条递归报错是噪音，不是死因。
+# - xray-core 之所以丢：见上面第 1 条。
+#
+# 来源：同目录 build-tyfza1-immortalwrt-build4.yml.draft（build #4 版）
+# 复制改写。
+#
+# 写法参考：常规 OpenWrt/ImmortalWrt Actions 做法（Ubuntu 22.04、装依赖、feeds、
+# make defconfig、make、上传 artifact）。没有照抄 PonWRT 的 workflow，
+# 因为 PonWRT-TYFZA1 现在已查不到 Build workflow。
+#
+# 已知未验证点（跑之前要认）：
+# 1. feeds update 时 packages README 声称“自动拉取全部 Submodule”
+#    （rtl9617c-packages 的 10 个子模块本地 clone 后全是空目录），
+#    这个说法本地没跑过，第一次跑要看日志确认子模块是不是真拉下来了。
+#    尤其 openwrt-fttr 子模块指向 LazuliKao/openwrt-fttr 的 feat/tianyi-tyfza1
+#    分支（不是 main），FTTR 能否编进固件就看这一步拉没拉到 feat 分支。
+#    （build #3 已跑通，子模块问题已过；本条留作记录。）
+# 2. luci-app-fttr 的包名符号以 rtl9617c-packages README 为准，
+#    feeds install 后如报找不到该包，以实际报错为准修正 .config。
+# 3. pon-omcid / fttr 用 Rust 交叉编译：build #3 已加 rustup +
+#    aarch64-unknown-linux-musl target 步骤并跑通，本条已验证。
+# 4. WFO 固件 pe-radio.bin 要宿主机 clang + MIPS32 支持：下面装了
+#    clang、lld、llvm（按 packages README 的要求），但未经实测。
+# 5. 编译耗时：完整 ImmortalWrt 首次编译通常 1–3 小时，已设 timeout 360 分钟；
+#    GitHub 免费 runner 磁盘约 14GB 可用，rtl9617c 目标 + Rust 可能会吃紧，
+#    下面有清盘步骤，仍可能不够，跑不起来再加 ccache / 瘦身。
+#    （build #3 实跑 1h23m49s，磁盘够用。）
+# 6. 设备符号 CONFIG_TARGET_rtl9617c_generic_DEVICE_tianyi_tyfza1_2p5g
+#    是按 OpenWrt 通用命名规则写在草稿 .config 里的，未经 defconfig 核实。
+#    （build #3 已跑通，本条已验证。）
+# 7. ImmortalWrt 的 feeds.conf.default 里 packages/luci feed 指向 immortalwrt，
+#    与 OpenWrt 版不同，照原样不动；rtl9617c feed 两边都已含。
+# 8. （build #4 新增）PassWall2/Xray 进底包：passwall2 与 passwall_packages
+#    两个 feed 均默认分支 main（2026-12-04 核实：passwall2 @07d5968，
+#    passwall_packages @f28b775）；xray-core 以 passwall_packages 的为准。
+#    build #4 用的 rm -rf 去重是错的（见上面第 1 条），本版改成
+#    install -p passwall_packages xray-core 先装再 install -a。
+#    luci-app-passwall2 26.12.1-1 的 Basic Core 默认在 aarch64 上选 All
+#    （xray+sing-box），.config 里已显式只选 Basic_Core_Xray 并关掉多余
+#    INCLUDE 项（Haproxy、SS Rust Client、SSR Libev Client、Simple-Obfs、
+#    V2ray-Plugin），只留 Xray。预计 itb 从 24M 增至约 42–50M，UBI 容量够
+#    （245 MiB，factory 占 8 MiB，fit 卷按镜像大小创建），以实跑的 ls -lh 为准。
+#    节点配置（UUID、服务器、shunt 规则）绝不进固件、不进 fork，
+#    刷后由用户自行导入。
+# 9. （build #4 新增）修正版 LuCI 补丁只在本地做过行数/制表符自检，
+#    未跑过 git apply --check（本地执行受限）；以本 workflow 的
+#    Apply LuCI patches 步骤实跑结果为准，失败仍只告警、不阻断构建。
+#    （Run #4 已验证：Apply LuCI patches 步骤是绿的，补丁能打上。）
+# 10. （build #4-fix 新增）defconfig 打出的三条 "error: recursive
+#     dependency detected!"（qt5base-gui、openwrt-fttr、fwknopd）是非致命
+#     的 Kconfig 噪音：conf 只有在 --fatalrecursive 下才因此 exit 1，
+#     而 workflow 的 make defconfig 没传它（toplevel.mk 里只有
+#     RECURSIVE_DEP_IS_ERROR=1 时才加 --fatalrecursive）。不要加这个
+#     变量，不要去修这三个循环——修它们不解决本次失败。详见
+#     build4-fix-changes.md。
+# 11. （build #4-fix 新增）全部 feed 均未 pin（feeds.conf.default 里无分
+#     支/commit 后缀，passwall 两个 feed 也是默认分支），每次跑都拉最新。
+#     本次失败与 feed 浮动无关，但浮动是长期风险；要不要 pin，见
+#     build4-fix-changes.md 末尾，等用户定。
+
 name: Build TYFZA1 2.5G firmware (ImmortalWrt)
 
 on:
@@ -47,11 +140,25 @@ jobs:
         run: |
           set -euxo pipefail
           ./scripts/feeds update -a
-          # immortalwrt/packages ships its own net/xray-core; the PassWall
-          # passwall_packages feed must win, so drop the duplicate first.
-          rm -rf feeds/packages/net/xray-core
-          ./scripts/feeds list -s xray-core || true
+          # xray-core ships in two feeds (immortalwrt/packages and
+          # passwall_packages); the PassWall copy must win. Do NOT
+          # rm -rf feeds/packages/net/xray-core: the feed index
+          # (feeds/packages.index, built at update time) still lists it,
+          # so install -a would "install" the packages copy first
+          # (dangling symlink, exit 0) and mark xray-core installed, and
+          # the passwall_packages copy would never be installed.
+          # Install xray-core from passwall_packages FIRST with -p
+          # (preferred feed); the later install -a then sees it as
+          # already installed and skips the packages copy.
+          # NOTE: do NOT use "install -a -p passwall_packages": with -a,
+          # -p restricts the install to that single feed.
+          ./scripts/feeds install -p passwall_packages xray-core
+          ls -l package/feeds/passwall_packages/xray-core
           ./scripts/feeds install -a
+          echo '--- xray-core install check ---'
+          ls -l package/feeds/*/xray-core
+          test -d package/feeds/passwall_packages/xray-core || (echo 'ERROR: passwall_packages xray-core missing or dangling' && exit 1)
+          test ! -L package/feeds/packages/xray-core && echo 'OK: packages xray-core correctly skipped'
 
       - name: Apply LuCI patches
         run: |
@@ -63,16 +170,31 @@ jobs:
           ./feeds/rtl9617c/apply-luci-patches.sh || echo "WARN: apply-luci-patches.sh failed, continuing without LuCI patches"
 
       - name: Load draft config
+        # 两种放法二选一：
+        # A) 把底包版 .config 已放进 fork 根目录：直接跑 make defconfig 即可。
+        # B) 草稿文件随 workflow 一起放在 .github/workflows/ 下：取消下面
+        #    cp 的注释，让它拷到根目录。默认按 A 走。
         run: |
+          set -euxo pipefail
           # cp .github/workflows/rtl9617c-immortalwrt-tyfza1-2p5g.config .config
           test -f .config || (echo "ERROR: no .config at repo root" && exit 1)
+          echo '=== [load-config] make defconfig: start ==='
           make defconfig
-          # defconfig silently drops unknown symbols; fail loudly if the
-          # build #4 package choices did not survive.
-          grep -q '^CONFIG_PACKAGE_luci-app-passwall2=y$' .config
-          grep -q '^CONFIG_PACKAGE_xray-core=y$' .config
-          grep -q '^CONFIG_PACKAGE_luci-app-passwall2_Basic_Core_Xray=y$' .config
-          grep -q '^CONFIG_PACKAGE_dnsmasq-full=y$' .config
+          echo '=== [load-config] make defconfig: exit 0 ==='
+          # NOTE: "error: recursive dependency detected!" lines printed
+          # by defconfig are NON-FATAL Kconfig noise. conf only treats
+          # them as fatal with --fatalrecursive, which plain
+          # "make defconfig" does not pass (see build4-fix-changes.md).
+          # Do NOT set RECURSIVE_DEP_IS_ERROR=1: that would make them
+          # fatal and break the build for no reason.
+          echo '=== [load-config] checking required symbols in .config ==='
+          grep -q '^CONFIG_PACKAGE_luci-app-passwall2=y$' .config && echo 'OK: luci-app-passwall2'
+          grep -q '^CONFIG_PACKAGE_xray-core=y$' .config && echo 'OK: xray-core'
+          grep -q '^CONFIG_PACKAGE_luci-app-passwall2_Basic_Core_Xray=y$' .config && echo 'OK: Basic_Core_Xray'
+          grep -q '^CONFIG_PACKAGE_dnsmasq-full=y$' .config && echo 'OK: dnsmasq-full'
+          echo '=== [load-config] all required symbols present ==='
+          echo '--- xray/passwall symbols in resulting .config ---'
+          grep -E 'xray|passwall' .config || echo '(no xray/passwall lines found)'
 
       - name: Download sources
         run: make download -j$(nproc) || make download -j1 V=s
