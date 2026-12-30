@@ -1,0 +1,63 @@
+From: lyq1996 <lyq123233@163.com>
+Subject: [PATCH] wifi: rtw89: honor DT frequency limits in regulatory handling
+
+Read ieee80211-freq-limit device tree properties during probe and
+disable 6 GHz when no channel of the band is enabled.
+
+Signed-off-by: lyq1996 <lyq123233@163.com>
+
+diff --git a/drivers/net/wireless/realtek/rtw89/core.c b/drivers/net/wireless/realtek/rtw89/core.c
+index 4181064..5c89bad 100644
+--- a/drivers/net/wireless/realtek/rtw89/core.c
++++ b/drivers/net/wireless/realtek/rtw89/core.c
+@@ -7548,6 +7548,8 @@ static int rtw89_core_register_hw(struct rtw89_dev *rtwdev)
+ 		return ret;
+ 	}
+ 
++	wiphy_read_of_freq_limits(hw->wiphy);
++
+ 	ret = rtw89_regd_setup(rtwdev);
+ 	if (ret) {
+ 		rtw89_err(rtwdev, "failed to set up regd\n");
+diff --git a/drivers/net/wireless/realtek/rtw89/regd.c b/drivers/net/wireless/realtek/rtw89/regd.c
+index 1709dd0..cdad6f5 100644
+--- a/drivers/net/wireless/realtek/rtw89/regd.c
++++ b/drivers/net/wireless/realtek/rtw89/regd.c
+@@ -586,6 +586,17 @@ bottom:
+ 	kfree(ptr);
+ }
+ 
++static bool rtw89_regd_sband_has_enabled_chan(const struct ieee80211_supported_band *sband)
++{
++	int i;
++
++	for (i = 0; i < sband->n_channels; i++)
++		if (!(sband->channels[i].flags & IEEE80211_CHAN_DISABLED))
++			return true;
++
++	return false;
++}
++
+ static void rtw89_regd_setup_6ghz(struct rtw89_dev *rtwdev, struct wiphy *wiphy)
+ {
+ 	const struct rtw89_chip_info *chip = rtwdev->chip;
+@@ -593,12 +604,19 @@ static void rtw89_regd_setup_6ghz(struct rtw89_dev *rtwdev, struct wiphy *wiphy)
+ 	bool skip_acpi_dsm = rtwdev->hci.type == RTW89_HCI_TYPE_USB;
+ 	bool regd_allow_6ghz = chip_support_6ghz;
+ 	struct rtw89_acpi_dsm_result res = {};
++	struct ieee80211_supported_band *sband;
+ 	int ret;
+ 	u8 val;
+ 
+ 	if (!chip_support_6ghz)
+ 		goto bottom;
+ 
++	sband = wiphy->bands[NL80211_BAND_6GHZ];
++	if (sband && !rtw89_regd_sband_has_enabled_chan(sband)) {
++		regd_allow_6ghz = false;
++		goto bottom;
++	}
++
+ 	if (skip_acpi_dsm)
+ 		goto bottom;
+ 
